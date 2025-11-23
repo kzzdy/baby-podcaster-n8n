@@ -1,0 +1,190 @@
+{
+  "name": "萌宝播客自动生产流水线",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "name": "定时触发器",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "id": "trigger-1"
+    },
+    {
+      "parameters": {
+        "url": "https://www.zhihu.com/api/v4/topics/19551298/feeds/top_activity",
+        "options": {}
+      },
+      "name": "抓取热门话题",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [450, 300],
+      "id": "fetch-topics"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 筛选适合萌娃的话题\nconst items = $input.all();\nconst filtered = [];\n\nconst keywords = ['育儿', '宝宝', '儿童', '亲子', '早教', '成长', '玩具', '绘本'];\nconst excludeKeywords = ['广告', '推广', '营销'];\n\nfor (const item of items) {\n  const title = item.json.target?.title || '';\n  const hasKeyword = keywords.some(k => title.includes(k));\n  const hasExclude = excludeKeywords.some(k => title.includes(k));\n  \n  if (hasKeyword && !hasExclude) {\n    filtered.push(item);\n  }\n}\n\nreturn filtered.slice(0, 3); // 取前3个话题"
+      },
+      "name": "筛选话题",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [650, 300],
+      "id": "filter-topics"
+    },
+    {
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "={{ $env.DEEPSEEK_BASE_URL }}/chat/completions",
+        "method": "POST",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "deepseek-chat"
+            },
+            {
+              "name": "messages",
+              "value": "={{ [{\"role\": \"system\", \"content\": $('提示词模板').item.json.script_prompt}, {\"role\": \"user\", \"content\": $json.target.title}] }}"
+            },
+            {
+              "name": "temperature",
+              "value": 0.8
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "生成播客脚本",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1050, 300],
+      "id": "generate-script"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "script_prompt",
+              "value": "你是一个专业的儿童播客编剧。请根据给定话题，创作一个3-5分钟的萌娃播客脚本。\n\n要求：\n1. 语言简单易懂，适合3-8岁儿童\n2. 内容积极向上，富有教育意义\n3. 加入互动问题，引导思考\n4. 语气活泼可爱，使用拟声词\n5. 控制在500-800字\n\n输出格式：\n【开场】\n【正文】\n【互动环节】\n【结尾】"
+            }
+          ]
+        }
+      },
+      "name": "提示词模板",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [850, 300],
+      "id": "prompt-template"
+    },
+    {
+      "parameters": {
+        "command": "python scripts/tts_synthesis.py --text \"={{ $json.choices[0].message.content }}\" --output \"{{ $json.audio_file }}\""
+      },
+      "name": "语音合成",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1250, 300],
+      "id": "tts-synthesis"
+    },
+    {
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "url": "={{ $env.SD_WEBUI_URL }}/sdapi/v1/txt2img",
+        "method": "POST",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "prompt",
+              "value": "cute baby, cartoon style, colorful background, happy expression, high quality, 4k"
+            },
+            {
+              "name": "negative_prompt",
+              "value": "ugly, blurry, low quality, adult"
+            },
+            {
+              "name": "steps",
+              "value": 20
+            },
+            {
+              "name": "width",
+              "value": 512
+            },
+            {
+              "name": "height",
+              "value": 512
+            }
+          ]
+        }
+      },
+      "name": "生成萌娃图像",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1250, 500],
+      "id": "generate-image"
+    },
+    {
+      "parameters": {
+        "command": "python scripts/video_composer.py --audio \"={{ $('语音合成').item.json.audio_file }}\" --image \"={{ $json.image_file }}\" --output \"{{ $json.video_file }}\""
+      },
+      "name": "合成视频",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1450, 400],
+      "id": "compose-video"
+    },
+    {
+      "parameters": {
+        "command": "python scripts/xiaohongshu_api.py --video \"={{ $json.video_file }}\" --title \"={{ $('生成播客脚本').item.json.title }}\" --tags \"萌娃,育儿,播客\""
+      },
+      "name": "发布到小红书",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1650, 400],
+      "id": "publish-xhs"
+    }
+  ],
+  "connections": {
+    "定时触发器": {
+      "main": [[{"node": "抓取热门话题", "type": "main", "index": 0}]]
+    },
+    "抓取热门话题": {
+      "main": [[{"node": "筛选话题", "type": "main", "index": 0}]]
+    },
+    "筛选话题": {
+      "main": [[{"node": "提示词模板", "type": "main", "index": 0}]]
+    },
+    "提示词模板": {
+      "main": [[{"node": "生成播客脚本", "type": "main", "index": 0}]]
+    },
+    "生成播客脚本": {
+      "main": [[
+        {"node": "语音合成", "type": "main", "index": 0},
+        {"node": "生成萌娃图像", "type": "main", "index": 0}
+      ]]
+    },
+    "语音合成": {
+      "main": [[{"node": "合成视频", "type": "main", "index": 0}]]
+    },
+    "生成萌娃图像": {
+      "main": [[{"node": "合成视频", "type": "main", "index": 0}]]
+    },
+    "合成视频": {
+      "main": [[{"node": "发布到小红书", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
